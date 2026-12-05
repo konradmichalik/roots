@@ -20,7 +20,7 @@ Roots is a Svelte 5 and Tauri 2 desktop app that aggregates work time from Moco,
 - `scripts/`: `release.js`, `sync-version.js`
 - `docs/`: VitePress site
 
-Data flow: services, API clients, `UnifiedTimeEntry` mapping, `timeEntries` store (month-based cache with 5 minute TTL), components. Personio feeds the absences and settings stores (work schedule, weekday hours), and it provides no time entries. Public holidays come from Moco's `/schedules` endpoint.
+Data flow: services, API clients, `UnifiedTimeEntry` mapping, `timeEntries` store (persisted month-based cache, revalidated after 5 minutes for the current month and 24 hours for past months), components. Personio feeds the absences and settings stores (work schedule, weekday hours), and it provides no time entries. Public holidays come from Moco's `/schedules` endpoint.
 
 ## Development commands
 
