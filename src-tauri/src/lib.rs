@@ -1,12 +1,38 @@
 mod export;
 mod settings_file;
 
+use std::sync::OnceLock;
+use std::time::Duration;
 use tauri::Manager;
+
+// The only endpoint the frontend needs this command for is the Microsoft identity platform
+// token endpoint. The trailing slash pins the host: nothing after it can change the authority.
+const TOKEN_ENDPOINT_PREFIX: &str = "https://login.microsoftonline.com/";
+const TOKEN_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn is_allowed_token_url(url: &str) -> bool {
+    url.starts_with(TOKEN_ENDPOINT_PREFIX)
+}
+
+fn token_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::Client::builder()
+        .timeout(TOKEN_REQUEST_TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(CLIENT.get_or_init(|| client))
+}
 
 #[tauri::command]
 async fn http_post_form(url: String, body: String) -> Result<String, String> {
-    let client = reqwest::Client::new();
-    let response = client
+    if !is_allowed_token_url(&url) {
+        return Err("URL is not an allowed token endpoint".to_string());
+    }
+
+    let response = token_client()?
         .post(&url)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(body)
@@ -50,4 +76,31 @@ pub fn run() {
     }
 
     app.run(|_, _| {});
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_allowed_token_url;
+
+    #[test]
+    fn allows_the_microsoft_token_endpoint() {
+        assert!(is_allowed_token_url(
+            "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+        ));
+    }
+
+    #[test]
+    fn rejects_other_hosts_schemes_and_lookalikes() {
+        for url in [
+            "https://example.com/oauth2/v2.0/token",
+            "http://login.microsoftonline.com/common/oauth2/v2.0/token",
+            "https://login.microsoftonline.com.example.com/token",
+            "https://login.microsoftonline.com@example.com/token",
+            "https://login.microsoftonline.com:8443/token",
+            "https://login.microsoftonline.com",
+            "",
+        ] {
+            assert!(!is_allowed_token_url(url), "{url}");
+        }
+    }
 }
