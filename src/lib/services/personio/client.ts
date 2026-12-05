@@ -1,4 +1,4 @@
-import { ApiClient, getPlatformFetch } from '../base-client';
+import { ApiClient, ApiError, getPlatformFetch } from '../base-client';
 import type {
   PersonioConnectionConfig,
   PersonioAuthToken,
@@ -21,6 +21,8 @@ import {
 const PERSONIO_API_BASE = 'https://api.personio.de';
 const PROXY_BASE = 'http://localhost:3002/personio';
 const TOKEN_BUFFER_MS = 5 * 60 * 1000; // Refresh 5 min before expiry
+const EMPLOYEE_PAGE_SIZE = 100; // Maximum the employees endpoint accepts
+const MAX_EMPLOYEE_PAGES = 50; // Upper bound for the fallback scan
 
 export class PersonioClient extends ApiClient {
   private config_: PersonioConnectionConfig;
@@ -61,11 +63,10 @@ export class PersonioClient extends ApiClient {
 
   async authenticate(): Promise<void> {
     const fetchFn = await getPlatformFetch();
-    const baseUrl = isTauri() ? PERSONIO_API_BASE : PROXY_BASE;
 
     let response: Response;
     try {
-      response = await fetchFn(`${baseUrl}/v1/auth`, {
+      response = await fetchFn(`${this.effectiveBaseUrl}/v1/auth`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -122,7 +123,14 @@ export class PersonioClient extends ApiClient {
   ): Promise<T> {
     await this.ensureValidToken();
     try {
-      return await super.request<T>(method, endpoint, body, extraHeaders);
+      try {
+        return await super.request<T>(method, endpoint, body, extraHeaders);
+      } catch (error) {
+        // A stored token can be rejected before its expiry: sign in again once and retry.
+        if (!(error instanceof ApiError) || error.status !== 401) throw error;
+        await this.authenticate();
+        return await super.request<T>(method, endpoint, body, extraHeaders);
+      }
     } catch (error) {
       if (error instanceof Error && error.message === 'Network error') {
         const hint = !isTauri() ? ' (is the proxy server running?)' : '';
@@ -139,7 +147,8 @@ export class PersonioClient extends ApiClient {
     employee?: PersonioEmployee;
   }> {
     try {
-      await this.authenticate();
+      // No explicit authenticate(): request() signs in when there is no valid token, so a new
+      // connection still verifies the credentials while a restore reuses the stored token.
       const employee = await this.findCurrentEmployee();
       if (!employee) {
         return { success: false, error: `No employee found with email: ${this.config_.email}` };
@@ -158,14 +167,36 @@ export class PersonioClient extends ApiClient {
   }
 
   async findCurrentEmployee(): Promise<PersonioEmployee | null> {
+    const emailLower = this.config_.email.toLowerCase();
+    const matchesEmail = (emp: PersonioEmployee) =>
+      emp.attributes.email.value.toLowerCase() === emailLower;
+
+    // Ask for the one employee instead of downloading the company list. `email` goes last:
+    // the API has been reported to reject the filter in other positions.
+    const filtered = await this.fetchEmployees(
+      `limit=1&offset=0&email=${encodeURIComponent(this.config_.email)}`
+    );
+    const match = filtered.find(matchesEmail);
+    if (match) return match;
+
+    // Fallback in case the filter is stricter than our case-insensitive comparison.
+    for (let page = 0; page < MAX_EMPLOYEE_PAGES; page++) {
+      const employees = await this.fetchEmployees(
+        `limit=${EMPLOYEE_PAGE_SIZE}&offset=${page * EMPLOYEE_PAGE_SIZE}`
+      );
+      const found = employees.find(matchesEmail);
+      if (found) return found;
+      if (employees.length < EMPLOYEE_PAGE_SIZE) break;
+    }
+    return null;
+  }
+
+  private async fetchEmployees(query: string): Promise<PersonioEmployee[]> {
     const raw = await this.request<PersonioResponse<PersonioEmployee[]>>(
       'GET',
-      '/v1/company/employees?limit=200'
+      `/v1/company/employees?${query}`
     );
-    const data = validateResponse(personioEmployeesResponseSchema, raw, 'Personio employees');
-
-    const emailLower = this.config_.email.toLowerCase();
-    return data.data.find((emp) => emp.attributes.email.value.toLowerCase() === emailLower) ?? null;
+    return validateResponse(personioEmployeesResponseSchema, raw, 'Personio employees').data;
   }
 
   async getTimeOffs(from: string, to: string): Promise<PersonioTimeOff[]> {
