@@ -5,6 +5,7 @@ import {
 } from './timeEntriesCache.svelte';
 import { getMonthStart, getMonthWorkingDays, toDateString } from '../utils/date-helpers';
 import { logger } from '../utils/logger';
+import { isMonthCacheFresh } from './monthCacheFreshness';
 
 export const yearStatsState = $state({
   loading: false,
@@ -15,7 +16,7 @@ export const yearStatsState = $state({
 
 /**
  * Fetch Moco entries for all months from January of the current year
- * up to the current month. Skips months already in the cache.
+ * up to the current month. Skips months whose cache entry is still fresh.
  * Fetches 3 months in parallel to balance speed and API load.
  */
 export async function fetchYearStats(): Promise<void> {
@@ -35,7 +36,10 @@ export async function fetchYearStats(): Promise<void> {
 
   yearStatsState.totalMonths = allMonths.length;
 
-  const missingMonths = allMonths.filter((ms) => !monthCacheState.cache[ms]);
+  const missingMonths = allMonths.filter((ms) => {
+    const cached = monthCacheState.cache[ms];
+    return !cached || !isMonthCacheFresh(ms, cached.lastFetched);
+  });
   yearStatsState.monthsLoaded = allMonths.length - missingMonths.length;
 
   // Fetch in batches of 3
