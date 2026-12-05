@@ -3,16 +3,21 @@ import cors from 'cors';
 
 const app = express();
 const PORT = process.env.PORT || 3002;
+// Local development tool: listen on loopback only, never on the network.
+const HOST = '127.0.0.1';
 
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
-
-app.use(cors({
-  origin: true,
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Service-Base-Url', 'X-Atlassian-Token']
-}));
+// Origins that may use the proxy: the Vite dev and preview servers, plus an optional
+// comma-separated ALLOWED_ORIGIN for other setups.
+const ALLOWED_ORIGINS = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:4173',
+  'http://127.0.0.1:4173',
+  ...(process.env.ALLOWED_ORIGIN ?? '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+];
 
 // Domain whitelist — only these hosts may be proxied
 const ALLOWED_DOMAINS = [
@@ -24,179 +29,116 @@ const ALLOWED_DOMAINS = [
   'api.personio.de'
 ];
 
+const BODY_METHODS = ['POST', 'PUT', 'PATCH'];
+const SKIPPED_RESPONSE_HEADERS = ['content-encoding', 'transfer-encoding', 'connection'];
+
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true }));
+
+app.use(cors({
+  origin: ALLOWED_ORIGINS,
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Service-Base-Url', 'X-Atlassian-Token']
+}));
+
 function isAllowedUrl(urlString) {
   try {
-    const { hostname } = new URL(urlString);
-    return ALLOWED_DOMAINS.some(
-      (d) => hostname === d || hostname.endsWith(`.${d}`)
+    const { protocol, hostname } = new URL(urlString);
+    return (
+      protocol === 'https:' &&
+      ALLOWED_DOMAINS.some((d) => hostname === d || hostname.endsWith(`.${d}`))
     );
   } catch {
     return false;
   }
 }
 
-function buildQueryString(originalUrl) {
-  const idx = originalUrl.indexOf('?');
-  return idx >= 0 ? originalUrl.substring(idx) : '';
+/** Path and query string of the request without the route prefix (e.g. "/moco"). */
+function upstreamPath(req, prefix) {
+  return req.originalUrl.slice(prefix.length);
+}
+
+function serializeBody(req, contentType) {
+  if (!BODY_METHODS.includes(req.method) || !req.body) return undefined;
+  return contentType.includes('x-www-form-urlencoded')
+    ? new URLSearchParams(req.body).toString()
+    : JSON.stringify(req.body);
+}
+
+/** Forward the request to targetUrl and relay the upstream response. */
+async function forward(req, res, targetUrl, extraHeaders = {}) {
+  if (!isAllowedUrl(targetUrl)) {
+    console.warn(`[Proxy] Blocked request to disallowed target: ${targetUrl}`);
+    return res.status(403).json({ error: 'Target host not allowed' });
+  }
+
+  console.log(`[Proxy] ${req.method} ${req.path} -> ${targetUrl}`);
+
+  const contentType = req.headers['content-type'] || 'application/json';
+  const headers = {
+    'Content-Type': contentType,
+    'Accept': 'application/json',
+    ...extraHeaders
+  };
+
+  if (req.headers.authorization) {
+    headers['Authorization'] = req.headers.authorization;
+  }
+
+  try {
+    const response = await fetch(targetUrl, {
+      method: req.method,
+      headers,
+      body: serializeBody(req, contentType)
+    });
+    const responseText = await response.text();
+
+    console.log(`[Proxy] Response: ${response.status}`);
+
+    res.status(response.status);
+    response.headers.forEach((value, key) => {
+      if (!SKIPPED_RESPONSE_HEADERS.includes(key.toLowerCase())) {
+        res.setHeader(key, value);
+      }
+    });
+    res.send(responseText);
+  } catch (error) {
+    console.error('[Proxy] Error:', error.message);
+    res.status(500).json({ error: 'Proxy error', message: error.message });
+  }
 }
 
 app.get('/health', (req, res) => {
   res.json({ status: 'ok', services: ['moco', 'jira', 'personio', 'outlook'] });
 });
 
-// Moco proxy
-app.all('/moco/*', async (req, res) => {
+app.all('/moco/*', (req, res) => {
   const domain = process.env.MOCO_DOMAIN;
   if (!domain) {
     return res.status(500).json({ error: 'MOCO_DOMAIN not configured' });
   }
-
-  const path = req.path.replace('/moco', '');
-  const qs = buildQueryString(req.originalUrl);
-  const targetUrl = `https://${domain}.mocoapp.com/api/v1${path}${qs}`;
-
-  if (!isAllowedUrl(targetUrl)) {
-    return res.status(403).json({ error: 'Target host not allowed' });
-  }
-
-  console.log(`[Proxy] ${req.method} /moco${path} -> ${targetUrl}`);
-
-  const headers = {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json'
-  };
-
-  if (req.headers.authorization) {
-    headers['Authorization'] = req.headers.authorization;
-  }
-
-  try {
-    const fetchOptions = { method: req.method, headers };
-
-    if (['POST', 'PUT', 'PATCH'].includes(req.method) && req.body) {
-      fetchOptions.body = JSON.stringify(req.body);
-    }
-
-    const response = await fetch(targetUrl, fetchOptions);
-    const responseText = await response.text();
-
-    console.log(`[Proxy] Response: ${response.status}`);
-
-    res.status(response.status);
-    response.headers.forEach((value, key) => {
-      if (!['content-encoding', 'transfer-encoding', 'connection'].includes(key.toLowerCase())) {
-        res.setHeader(key, value);
-      }
-    });
-    res.send(responseText);
-  } catch (error) {
-    console.error('[Proxy] Error:', error.message);
-    res.status(500).json({ error: 'Proxy error', message: error.message });
-  }
+  return forward(req, res, `https://${domain}.mocoapp.com/api/v1${upstreamPath(req, '/moco')}`);
 });
 
-// Jira proxy
-app.all('/jira/*', async (req, res) => {
+app.all('/jira/*', (req, res) => {
   const baseUrl = req.headers['x-service-base-url'] || process.env.JIRA_BASE_URL;
   if (!baseUrl) {
     return res.status(500).json({ error: 'Jira base URL not configured' });
   }
-
-  if (!isAllowedUrl(baseUrl)) {
-    console.warn(`[Proxy] Blocked Jira request to disallowed host: ${baseUrl}`);
-    return res.status(403).json({ error: 'Target host not allowed' });
-  }
-
-  const path = req.path.replace('/jira', '');
-  const qs = buildQueryString(req.originalUrl);
-  const targetUrl = `${baseUrl}${path}${qs}`;
-
-  console.log(`[Proxy] ${req.method} /jira${path} -> ${targetUrl}`);
-
-  const headers = {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json',
+  return forward(req, res, `${baseUrl}${upstreamPath(req, '/jira')}`, {
     'X-Atlassian-Token': 'no-check'
-  };
-
-  if (req.headers.authorization) {
-    headers['Authorization'] = req.headers.authorization;
-  }
-
-  try {
-    const fetchOptions = { method: req.method, headers };
-
-    if (['POST', 'PUT', 'PATCH'].includes(req.method) && req.body) {
-      fetchOptions.body = JSON.stringify(req.body);
-    }
-
-    const response = await fetch(targetUrl, fetchOptions);
-    const responseText = await response.text();
-
-    res.status(response.status);
-    response.headers.forEach((value, key) => {
-      if (!['content-encoding', 'transfer-encoding', 'connection'].includes(key.toLowerCase())) {
-        res.setHeader(key, value);
-      }
-    });
-    res.send(responseText);
-  } catch (error) {
-    console.error('[Proxy] Error:', error.message);
-    res.status(500).json({ error: 'Proxy error', message: error.message });
-  }
+  });
 });
 
-// Personio proxy
-app.all('/personio/*', async (req, res) => {
-  const path = req.path.replace('/personio', '');
-  const qs = buildQueryString(req.originalUrl);
-  const targetUrl = `https://api.personio.de${path}${qs}`;
+app.all('/personio/*', (req, res) =>
+  forward(req, res, `https://api.personio.de${upstreamPath(req, '/personio')}`)
+);
 
-  console.log(`[Proxy] ${req.method} /personio${path} -> ${targetUrl}`);
-
-  const contentType = req.headers['content-type'] || 'application/json';
-  const headers = {
-    'Content-Type': contentType,
-    'Accept': 'application/json'
-  };
-
-  if (req.headers.authorization) {
-    headers['Authorization'] = req.headers.authorization;
-  }
-
-  try {
-    const fetchOptions = { method: req.method, headers };
-
-    if (['POST', 'PUT', 'PATCH'].includes(req.method) && req.body) {
-      if (contentType.includes('x-www-form-urlencoded')) {
-        fetchOptions.body = new URLSearchParams(req.body).toString();
-      } else {
-        fetchOptions.body = JSON.stringify(req.body);
-      }
-    }
-
-    const response = await fetch(targetUrl, fetchOptions);
-    const responseText = await response.text();
-
-    console.log(`[Proxy] Response: ${response.status}`);
-
-    res.status(response.status);
-    response.headers.forEach((value, key) => {
-      if (!['content-encoding', 'transfer-encoding', 'connection'].includes(key.toLowerCase())) {
-        res.setHeader(key, value);
-      }
-    });
-    res.send(responseText);
-  } catch (error) {
-    console.error('[Proxy] Error:', error.message);
-    res.status(500).json({ error: 'Proxy error', message: error.message });
-  }
-});
-
-app.listen(PORT, () => {
+app.listen(PORT, HOST, () => {
   console.log(`
   Roots CORS Proxy
-  Listening: http://localhost:${PORT}
+  Listening: http://localhost:${PORT} (loopback only)
   Routes:    /moco/*  /jira/*  /personio/*
   `);
 });
