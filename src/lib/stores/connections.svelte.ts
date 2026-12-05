@@ -251,21 +251,41 @@ export async function reconnectJira(connectionId: string): Promise<boolean> {
   return connectJira(config);
 }
 
-async function restoreOutlook(config: OutlookConnectionConfig, tokens: OAuthTokens): Promise<void> {
-  try {
-    outlookClient = createOutlookClient(config, tokens, async (fresh) => {
-      await setStorageItemAsync(STORAGE_KEYS.OUTLOOK_TOKENS, fresh);
-    });
+function persistOutlookTokens(tokens: OAuthTokens): void {
+  void setStorageItemAsync(STORAGE_KEYS.OUTLOOK_TOKENS, tokens);
+}
 
+/**
+ * Microsoft rejected the stored grant (expired or revoked refresh token). Only this case
+ * discards the tokens; the config stays so the user can sign in again without re-entering it.
+ */
+function handleOutlookAuthFailed(): void {
+  outlookClient = null;
+  connectionsState.outlook.isConnected = false;
+  connectionsState.outlook.needsReauth = true;
+  connectionsState.outlook.error = 'Outlook sign-in expired. Please sign in again.';
+  void removeStorageItemAsync(STORAGE_KEYS.OUTLOOK_TOKENS);
+  logger.connection('Cleared rejected Outlook tokens, config preserved for re-auth');
+}
+
+async function restoreOutlook(config: OutlookConnectionConfig, tokens: OAuthTokens): Promise<void> {
+  const client = createOutlookClient(config, tokens, persistOutlookTokens, handleOutlookAuthFailed);
+  outlookClient = client;
+
+  try {
     const result = await withRetry(
       async () => {
-        const res = await outlookClient!.testConnection();
+        const res = await client.testConnection();
         if (!res.success) {
           throw new Error(res.error || 'Outlook connection failed');
         }
         return res;
       },
-      { maxRetries: 3, baseDelayMs: 2000 }
+      {
+        maxRetries: 3,
+        baseDelayMs: 2000,
+        shouldRetry: () => !connectionsState.outlook.needsReauth
+      }
     );
 
     connectionsState.outlook.isConnected = true;
@@ -273,16 +293,13 @@ async function restoreOutlook(config: OutlookConnectionConfig, tokens: OAuthToke
     connectionsState.outlook.lastConnected = new Date().toISOString();
     logger.connectionSuccess(`Outlook restored as ${result.user?.displayName ?? 'unknown'}`);
   } catch (error) {
-    outlookClient = null;
-    const message = error instanceof Error ? error.message : 'Outlook restore failed';
-    connectionsState.outlook.isConnected = false;
-    connectionsState.outlook.needsReauth = true;
-    connectionsState.outlook.error = message;
-    logger.error('Outlook restore failed', error);
+    // A rejected grant has already been handled by handleOutlookAuthFailed.
+    if (connectionsState.outlook.needsReauth) return;
 
-    // Only clear tokens — keep config so user can re-authenticate without re-entering credentials
-    await removeStorageItemAsync(STORAGE_KEYS.OUTLOOK_TOKENS);
-    logger.connection('Cleared expired Outlook tokens, config preserved for re-auth');
+    // Anything else (offline, timeout, Graph outage) says nothing about the tokens. Keep them
+    // and the client, so the next refresh works as soon as the service is reachable again.
+    connectionsState.outlook.isConnected = true;
+    logger.warn('Outlook not reachable on restore, keeping stored tokens', error);
   }
 }
 
@@ -299,9 +316,12 @@ export async function handleOutlookCallback(code: string): Promise<boolean> {
   try {
     const tokens = await exchangeCodeForTokens(config, code);
 
-    outlookClient = createOutlookClient(config, tokens, async (fresh) => {
-      await setStorageItemAsync(STORAGE_KEYS.OUTLOOK_TOKENS, fresh);
-    });
+    outlookClient = createOutlookClient(
+      config,
+      tokens,
+      persistOutlookTokens,
+      handleOutlookAuthFailed
+    );
 
     const result = await outlookClient.testConnection();
     if (!result.success) {

@@ -5,7 +5,7 @@ import type {
   MSGraphEvent,
   MSGraphCalendarResponse
 } from './types';
-import { ensureFreshTokens, refreshAccessToken } from './oauth-manager';
+import { ensureFreshTokens, refreshAccessToken, TokenRefreshError } from './oauth-manager';
 import { logger } from '../../utils/logger';
 import { validateResponse } from '../validate';
 import { msGraphUserSchema, msGraphCalendarResponseSchema } from './schemas';
@@ -26,15 +26,30 @@ export class OutlookClient {
   private config: OutlookConnectionConfig;
   private tokens: OAuthTokens;
   private onTokensRefreshed?: (tokens: OAuthTokens) => void;
+  private onAuthFailed?: () => void;
 
   constructor(
     config: OutlookConnectionConfig,
     tokens: OAuthTokens,
-    onTokensRefreshed?: (tokens: OAuthTokens) => void
+    onTokensRefreshed?: (tokens: OAuthTokens) => void,
+    onAuthFailed?: () => void
   ) {
     this.config = config;
     this.tokens = tokens;
     this.onTokensRefreshed = onTokensRefreshed;
+    this.onAuthFailed = onAuthFailed;
+  }
+
+  /** Report a rejected grant to the owner; transient failures pass through untouched. */
+  private async withAuthFailureReport<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (error) {
+      if (error instanceof TokenRefreshError && error.isPermanent) {
+        this.onAuthFailed?.();
+      }
+      throw error;
+    }
   }
 
   private async getAccessToken(): Promise<string> {
@@ -48,7 +63,7 @@ export class OutlookClient {
 
   private async forceTokenRefresh(): Promise<string> {
     if (!this.tokens.refreshToken) {
-      throw new Error('No refresh token available. Please sign in again.');
+      throw new TokenRefreshError('No refresh token available. Please sign in again.', true);
     }
     const fresh = await refreshAccessToken(this.config, this.tokens.refreshToken);
     this.tokens = fresh;
@@ -67,7 +82,11 @@ export class OutlookClient {
     });
   }
 
-  private async request<T>(endpoint: string): Promise<T> {
+  private request<T>(endpoint: string): Promise<T> {
+    return this.withAuthFailureReport(() => this.performRequest<T>(endpoint));
+  }
+
+  private async performRequest<T>(endpoint: string): Promise<T> {
     const timer = logger.time();
     logger.apiRequest('GET', `[Outlook] ${endpoint}`);
 
@@ -79,6 +98,9 @@ export class OutlookClient {
       logger.info('Outlook request got 401, refreshing token and retrying');
       token = await this.forceTokenRefresh();
       response = await this.executeRequest(endpoint, token);
+      if (response.status === 401) {
+        throw new TokenRefreshError('Outlook rejected the refreshed access token.', true);
+      }
     }
 
     // On transient errors (5xx, 429): retry with backoff
