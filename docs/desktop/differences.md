@@ -42,6 +42,8 @@ cd proxy && node server.js
 
 The proxy passes the real service URL via the `X-Service-Base-Url` header. It includes a domain whitelist and SSRF protection.
 
+The proxy listens on `127.0.0.1` only and accepts requests from the Vite dev and preview origins (`localhost:5173`, `localhost:4173`). To use it from another origin, start it with `ALLOWED_ORIGIN=https://your-origin node server.js` (comma-separated for several).
+
 ::: warning
 The proxy is for local development only. Never expose it to the public internet.
 :::
