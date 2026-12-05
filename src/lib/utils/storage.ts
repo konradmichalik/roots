@@ -6,16 +6,25 @@ export function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI__' in window;
 }
 
-let tauriStorePromise: Promise<import('@tauri-apps/plugin-store').Store> | null = null;
+type TauriStore = import('@tauri-apps/plugin-store').Store;
 
-async function getTauriStore(): Promise<import('@tauri-apps/plugin-store').Store> {
-  if (!tauriStorePromise) {
-    tauriStorePromise = (async () => {
+// Settings and credentials live in settings.json. Bulky, frequently rewritten cache data goes
+// to its own file, because every save rewrites the whole file it belongs to.
+const SETTINGS_STORE_FILE = 'settings.json';
+const CACHE_STORE_FILE = 'cache.json';
+
+const tauriStores = new Map<string, Promise<TauriStore>>();
+
+function getTauriStore(file: string = SETTINGS_STORE_FILE): Promise<TauriStore> {
+  let store = tauriStores.get(file);
+  if (!store) {
+    store = (async () => {
       const { load } = await import('@tauri-apps/plugin-store');
-      return load('settings.json', { defaults: {} });
+      return load(file, { defaults: {} });
     })();
+    tauriStores.set(file, store);
   }
-  return tauriStorePromise;
+  return store;
 }
 
 export const STORAGE_KEYS = {
@@ -55,6 +64,30 @@ const CACHE_STORAGE_KEYS: StorageKey[] = [
   STORAGE_KEYS.DRAFTS
 ];
 
+function isCacheKey(key: StorageKey): boolean {
+  return CACHE_STORAGE_KEYS.includes(key);
+}
+
+function getTauriStoreForKey(key: StorageKey): Promise<TauriStore> {
+  return getTauriStore(isCacheKey(key) ? CACHE_STORE_FILE : SETTINGS_STORE_FILE);
+}
+
+/** Move a cache value that an older version stored in settings.json over to cache.json. */
+async function migrateCacheValueFromSettings<T>(
+  fullKey: string,
+  cacheStore: TauriStore
+): Promise<T | null> {
+  const settingsStore = await getTauriStore(SETTINGS_STORE_FILE);
+  const legacyValue = await settingsStore.get<T>(fullKey);
+  if (legacyValue === undefined || legacyValue === null) return null;
+
+  await cacheStore.set(fullKey, legacyValue);
+  await cacheStore.save();
+  await settingsStore.delete(fullKey);
+  await settingsStore.save();
+  return legacyValue;
+}
+
 function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B';
   const k = 1024;
@@ -71,7 +104,7 @@ export async function getCacheSize(): Promise<{ bytes: number; formatted: string
 
     if (isTauri()) {
       try {
-        const store = await getTauriStore();
+        const store = await getTauriStoreForKey(key);
         const value = await store.get(fullKey);
         if (value !== null && value !== undefined) {
           totalBytes += JSON.stringify(value).length * 2; // UTF-16 = 2 bytes per char
@@ -95,11 +128,19 @@ export async function getStorageItemAsync<T>(key: StorageKey): Promise<T | null>
 
   try {
     if (isTauri()) {
-      const store = await getTauriStore();
+      const store = await getTauriStoreForKey(key);
       const value = await store.get<T>(fullKey);
       if (value !== undefined && value !== null) {
         logger.debug(`Storage (Tauri): loaded "${key}"`);
         return value;
+      }
+
+      if (isCacheKey(key)) {
+        const migrated = await migrateCacheValueFromSettings<T>(fullKey, store);
+        if (migrated !== null) {
+          logger.info(`Storage (Tauri): moved "${key}" from settings.json to cache.json`);
+          return migrated;
+        }
       }
 
       const localValue = getStorageItem<T>(key);
@@ -125,7 +166,7 @@ export async function setStorageItemAsync<T>(key: StorageKey, value: T): Promise
 
   try {
     if (isTauri()) {
-      const store = await getTauriStore();
+      const store = await getTauriStoreForKey(key);
       await store.set(fullKey, value);
       await store.save();
       logger.debug(`Storage (Tauri): saved "${key}"`);
@@ -144,7 +185,7 @@ export async function removeStorageItemAsync(key: StorageKey): Promise<boolean> 
 
   try {
     if (isTauri()) {
-      const store = await getTauriStore();
+      const store = await getTauriStoreForKey(key);
       await store.delete(fullKey);
       await store.save();
       logger.debug(`Storage (Tauri): removed "${key}"`);
