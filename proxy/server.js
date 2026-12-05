@@ -11,7 +11,9 @@ app.use(cors({
   origin: true,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Service-Base-Url', 'X-Atlassian-Token']
+  allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Service-Base-Url', 'X-Atlassian-Token'],
+  // Pagination headers the browser client needs to read (MOCO)
+  exposedHeaders: ['X-Total', 'X-Per-Page', 'X-Page', 'Link']
 }));
 
 // Domain whitelist — only these hosts may be proxied

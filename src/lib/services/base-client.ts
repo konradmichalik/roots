@@ -42,6 +42,17 @@ export abstract class ApiClient {
     body?: unknown,
     extraHeaders?: Record<string, string>
   ): Promise<T> {
+    const { data } = await this.requestWithHeaders<T>(method, endpoint, body, extraHeaders);
+    return data;
+  }
+
+  /** Like request(), but also returns the response headers (e.g. for pagination). */
+  protected async requestWithHeaders<T>(
+    method: string,
+    endpoint: string,
+    body?: unknown,
+    extraHeaders?: Record<string, string>
+  ): Promise<{ data: T; headers: Headers }> {
     const url = `${this.effectiveBaseUrl}${endpoint}`;
     const timer = logger.time();
     const timeout = this.config.timeout ?? 30000;
@@ -94,7 +105,7 @@ export abstract class ApiClient {
 
       logger.apiResponse(method, `[${this.serviceName}] ${endpoint}`, response.status, duration);
 
-      return data as T;
+      return { data: data as T, headers: response.headers };
     } catch (error) {
       clearTimeout(timeoutId);
 
