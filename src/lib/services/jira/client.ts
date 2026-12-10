@@ -107,7 +107,8 @@ export abstract class JiraWorklogClient extends ApiClient {
   }
 
   private async searchIssuesWithWorklogs(from: string, to: string): Promise<JiraIssue[]> {
-    const jql = `worklogDate >= "${from}" AND worklogDate <= "${to}"`;
+    // Without the author clause Jira returns every issue anyone logged work on in the range.
+    const jql = `worklogAuthor = currentUser() AND worklogDate >= "${from}" AND worklogDate <= "${to}"`;
     const allIssues: JiraIssue[] = [];
     let startAt = 0;
     const maxResults = 50;
