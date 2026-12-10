@@ -2,12 +2,14 @@ import {
   EXPORT_SCHEMA_VERSION,
   EXPORT_APP_SLUG,
   EXPORT_DISPLAY_NAME,
+  type ExportAppointment,
   type ExportPayload,
   type ExportSerializerInput,
   type ExportView
 } from './types';
 
 const END_OF_DAY_HOUR = 18;
+const WARN_WITHIN_MS = 10 * 60_000;
 
 function formatHoursDE(value: number): string {
   return value.toFixed(1).replace('.', ',');
@@ -69,6 +71,58 @@ function buildAbsenceView(remainingDays: number): ExportView {
   };
 }
 
+function formatClockTime(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function formatCountdown(msUntilStart: number): string {
+  const totalMinutes = Math.ceil(msUntilStart / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return hours > 0 ? `in ${hours}h ${minutes}m` : `in ${minutes}m`;
+}
+
+function buildNoAppointmentView(id: string, label: string): ExportView {
+  return { id, label, value: 'Keine', detail: 'heute', state: 'ok' };
+}
+
+function buildNextAppointmentView(appointment: ExportAppointment, now: Date): ExportView {
+  const msUntilStart = appointment.start.getTime() - now.getTime();
+  const started = msUntilStart <= 0;
+  const state = started ? 'critical' : msUntilStart <= WARN_WITHIN_MS ? 'warn' : 'ok';
+
+  return {
+    id: 'next',
+    label: 'Termin',
+    value: formatClockTime(appointment.start),
+    detail: started ? 'läuft' : formatCountdown(msUntilStart),
+    state
+  };
+}
+
+function buildAfterAppointmentView(appointment: ExportAppointment, now: Date): ExportView {
+  const msUntilStart = appointment.start.getTime() - now.getTime();
+
+  return {
+    id: 'after',
+    label: 'Danach',
+    value: formatClockTime(appointment.start),
+    detail: msUntilStart <= 0 ? 'läuft' : formatCountdown(msUntilStart),
+    state: 'ok'
+  };
+}
+
+function buildAppointmentViews(appointments: ExportAppointment[], now: Date): ExportView[] {
+  const upcoming = appointments.filter((a) => a.end.getTime() > now.getTime());
+  const [next, after] = upcoming;
+
+  return [
+    next ? buildNextAppointmentView(next, now) : buildNoAppointmentView('next', 'Termin'),
+    after ? buildAfterAppointmentView(after, now) : buildNoAppointmentView('after', 'Danach')
+  ];
+}
+
 export function buildExportPayload(input: ExportSerializerInput): ExportPayload | null {
   const views: ExportView[] = [];
 
@@ -80,6 +134,10 @@ export function buildExportPayload(input: ExportSerializerInput): ExportPayload 
 
   if (input.vacationRemainingDays !== undefined) {
     views.push(buildAbsenceView(input.vacationRemainingDays));
+  }
+
+  if (input.appointments) {
+    views.push(...buildAppointmentViews(input.appointments, input.now));
   }
 
   if (views.length === 0) return null;
