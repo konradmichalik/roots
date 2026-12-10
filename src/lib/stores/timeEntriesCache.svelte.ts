@@ -17,6 +17,7 @@ import { getStorageItemAsync, setStorageItemAsync, STORAGE_KEYS } from '../utils
 import { logger } from '../utils/logger';
 import { isDemoMode, anonymizeEntriesIfDemoMode } from '../utils/demo-data';
 import { mapMocoActivity } from './timeEntriesMappers';
+import { isMonthCacheFresh } from './monthCacheFreshness';
 
 // ---------------------------------------------------------------------------
 // Month cache state (Moco activities only — for calendar + stats)
@@ -78,33 +79,20 @@ export async function fetchMonthCache(from: string, to: string): Promise<void> {
   const monthKey = from;
   const cached = monthCacheState.cache[monthKey];
 
-  // Skip Moco entries fetch if cache already exists - it persists indefinitely
-  // Updates happen via day-level fetches (updateMonthCacheForDay)
-  if (cached) return;
+  // Fresh cache: nothing to do. Demo data is never revalidated against the real API.
+  if (cached && (isDemoMode() || isMonthCacheFresh(monthKey, cached.lastFetched))) return;
 
-  monthCacheState.loading = true;
+  // A stale entry stays visible while it is refetched, so only a first load shows the spinner.
+  if (!cached) monthCacheState.loading = true;
 
   try {
-    const entry: MonthCacheEntry = {
-      mocoEntries: [],
-      lastFetched: Date.now()
-    };
-
-    if (connectionsState.moco.isConnected) {
-      const client = getMocoClient();
-      if (client) {
-        try {
-          const activities = await client.getActivities(from, to);
-          entry.mocoEntries = anonymizeEntriesIfDemoMode(activities.map(mapMocoActivity));
-        } catch (error) {
-          logger.error('Month cache: Failed to fetch Moco entries', error);
-        }
-      }
-    }
+    const mocoEntries = await loadMonthMocoEntries(from, to);
+    // A failed fetch must not be cached: keep the previous entry (if any) and retry next time.
+    if (mocoEntries === null) return;
 
     monthCacheState.cache = {
       ...monthCacheState.cache,
-      [monthKey]: entry
+      [monthKey]: { mocoEntries, lastFetched: Date.now() }
     };
     monthCacheState.loadedMonth = monthKey;
     persistMonthCache();
@@ -114,31 +102,37 @@ export async function fetchMonthCache(from: string, to: string): Promise<void> {
   }
 }
 
+/** Returns the month's Moco entries, an empty list without a Moco connection, or null on error. */
+async function loadMonthMocoEntries(from: string, to: string): Promise<UnifiedTimeEntry[] | null> {
+  const client = connectionsState.moco.isConnected ? getMocoClient() : null;
+  if (!client) return [];
+
+  try {
+    const activities = await client.getActivities(from, to);
+    return anonymizeEntriesIfDemoMode(activities.map(mapMocoActivity));
+  } catch (error) {
+    logger.error(`Month cache: Failed to fetch Moco entries for ${from}`, error);
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Moco-only month fetch (no presences/absences side effects)
 // Used by yearStats to backfill past months without triggering unrelated fetches.
 // ---------------------------------------------------------------------------
 export async function fetchMonthMocoOnly(monthStart: string): Promise<void> {
-  if (monthCacheState.cache[monthStart]) return;
+  const cached = monthCacheState.cache[monthStart];
+  if (cached && (isDemoMode() || isMonthCacheFresh(monthStart, cached.lastFetched))) return;
   if (!connectionsState.moco.isConnected) return;
 
-  const client = getMocoClient();
-  if (!client) return;
+  const mocoEntries = await loadMonthMocoEntries(monthStart, getMonthEnd(monthStart));
+  if (mocoEntries === null) return;
 
-  const monthEnd = getMonthEnd(monthStart);
-  try {
-    const activities = await client.getActivities(monthStart, monthEnd);
-    monthCacheState.cache = {
-      ...monthCacheState.cache,
-      [monthStart]: {
-        mocoEntries: anonymizeEntriesIfDemoMode(activities.map(mapMocoActivity)),
-        lastFetched: Date.now()
-      }
-    };
-    persistMonthCache();
-  } catch (error) {
-    logger.error(`Month cache (moco-only): Failed to fetch ${monthStart}`, error);
-  }
+  monthCacheState.cache = {
+    ...monthCacheState.cache,
+    [monthStart]: { mocoEntries, lastFetched: Date.now() }
+  };
+  persistMonthCache();
 }
 
 // ---------------------------------------------------------------------------
@@ -189,9 +183,8 @@ export function updateMonthCacheForDay(date: string, entries: UnifiedTimeEntry[]
 }
 
 /**
- * Refresh month cache for a specific date.
- * Day-level fetch (refreshDayEntries) already updates the cache via updateMonthCacheForDay,
- * so this function only ensures the month cache exists.
+ * Ensure the month cache for a date exists and is not older than its TTL.
+ * The day itself is kept current by the day-level fetch via updateMonthCacheForDay.
  */
 export async function refreshMonthCacheForDate(date: string): Promise<void> {
   const monthStart = getMonthStart(date);
