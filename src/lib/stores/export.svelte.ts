@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import { isTauri } from '../utils/storage';
 import { logger } from '../utils/logger';
 import { settingsState } from './settings.svelte';
@@ -6,10 +7,16 @@ import { monthCacheState } from './timeEntriesCache.svelte';
 import { absencesState } from './absences.svelte';
 import { presencesState } from './presences.svelte';
 import { autoRefreshState } from './autoRefresh.svelte';
-import { collectExportInput } from './export/collector';
+import { collectExportInput, getExportTtlSeconds } from './export/collector';
+import {
+  todayAppointmentsState,
+  refreshTodayAppointments,
+  clearTodayAppointments
+} from './todayAppointments.svelte';
 import { buildExportPayload } from './export/serializer';
 
 const DEBOUNCE_MS = 500;
+const REWRITE_INTERVAL_MS = 60_000;
 let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 let disposeExportWatcher: (() => void) | undefined;
 // Chains write/delete calls so a later one can never complete before an earlier one -
@@ -67,7 +74,29 @@ export function initializeExportWatcher(): void {
       void absencesState.absenceBalances;
       void absencesState.yearVacationDaysTaken;
       void autoRefreshState.interval;
+      void connectionsState.outlook.isConnected;
+      void todayAppointmentsState.appointments;
       scheduleExportSync();
+    });
+
+    $effect(() => {
+      if (!settingsState.exportDataForExternalApps || !connectionsState.outlook.isConnected) {
+        clearTodayAppointments();
+        return;
+      }
+
+      untrack(() => void refreshTodayAppointments());
+      const refreshTimer = setInterval(
+        () => void refreshTodayAppointments(),
+        getExportTtlSeconds() * 1000
+      );
+      // Countdown and state are derived from the clock, so they need a rewrite between the
+      // slower calendar fetches, otherwise "warn" and "critical" arrive up to an hour late.
+      const rewriteTimer = setInterval(scheduleExportSync, REWRITE_INTERVAL_MS);
+      return () => {
+        clearInterval(refreshTimer);
+        clearInterval(rewriteTimer);
+      };
     });
   });
 
