@@ -77,26 +77,59 @@ export const timeEntriesState = $state({
 // ---------------------------------------------------------------------------
 // Live day fetch (Moco + Jira + Outlook)
 // ---------------------------------------------------------------------------
-export async function fetchDayEntries(date: string): Promise<void> {
-  if (timeEntriesState.fetchedDate === date && timeEntriesState.lastFetched) {
-    return;
-  }
+// The live state holds exactly one day, so only the most recent request may write to it.
+// `dayRequest` identifies that request; results of superseded requests are dropped.
+let dayRequest: { id: number; date: string; promise: Promise<void> } | null = null;
+let dayRequestCounter = 0;
 
+type IsCurrent = () => boolean;
+
+export function fetchDayEntries(date: string): Promise<void> {
+  if (timeEntriesState.fetchedDate === date && timeEntriesState.lastFetched) {
+    return Promise.resolve();
+  }
+  // Same day already loading (e.g. onMount and the date $effect on startup): share the request.
+  if (dayRequest?.date === date) return dayRequest.promise;
+
+  return startDayRequest(date);
+}
+
+/**
+ * Force re-fetch all sources for the given date (bypasses cache check and in-flight request,
+ * since a running request may predate the change that triggered the refresh).
+ */
+export function refreshDayEntries(date: string): Promise<void> {
+  return startDayRequest(date);
+}
+
+function startDayRequest(date: string): Promise<void> {
+  const id = ++dayRequestCounter;
+  const isCurrent: IsCurrent = () => dayRequest?.id === id;
+  const promise = loadDayEntries(date, isCurrent).finally(() => {
+    if (isCurrent()) dayRequest = null;
+  });
+  dayRequest = { id, date, promise };
+  return promise;
+}
+
+async function loadDayEntries(date: string, isCurrent: IsCurrent): Promise<void> {
   const fetches: Promise<void>[] = [];
 
   if (connectionsState.moco.isConnected) {
-    fetches.push(fetchMocoEntries(date, date));
+    fetches.push(fetchMocoEntries(date, isCurrent));
   }
 
   if (isJiraConnected()) {
-    fetches.push(fetchAllJiraEntries(date, date));
+    fetches.push(fetchAllJiraEntries(date, isCurrent));
   }
 
   if (connectionsState.outlook.isConnected) {
-    fetches.push(fetchOutlookEntries(date, date));
+    fetches.push(fetchOutlookEntries(date, isCurrent));
   }
 
   await Promise.allSettled(fetches);
+  if (!isCurrent()) return;
+
   timeEntriesState.lastFetched = new Date().toISOString();
   timeEntriesState.fetchedDate = date;
 
@@ -115,11 +148,20 @@ export async function fetchDayEntries(date: string): Promise<void> {
 }
 
 /**
- * Force re-fetch all sources for the given date (bypasses cache check).
+ * Refresh several days after a batch change. Only the selected day lives in the live state;
+ * every other day is refreshed in the month cache without touching it.
  */
-export async function refreshDayEntries(date: string): Promise<void> {
-  timeEntriesState.fetchedDate = null;
-  await fetchDayEntries(date);
+export async function refreshDays(dates: string[], selectedDate: string): Promise<void> {
+  await Promise.allSettled(
+    dates.map((date) => (date === selectedDate ? refreshDayEntries(date) : refreshCachedDay(date)))
+  );
+}
+
+async function refreshCachedDay(date: string): Promise<void> {
+  const client = getMocoClient();
+  if (!client) return;
+  const activities = await client.getActivities(date, date);
+  updateMonthCacheForDay(date, anonymizeEntriesIfDemoMode(activities.map(mapMocoActivity)));
 }
 
 // ---------------------------------------------------------------------------
@@ -158,7 +200,7 @@ async function runAutoSync(date: string): Promise<void> {
 // ---------------------------------------------------------------------------
 // Individual source fetchers (write to live state)
 // ---------------------------------------------------------------------------
-async function fetchMocoEntries(from: string, to: string): Promise<void> {
+async function fetchMocoEntries(date: string, isCurrent: IsCurrent): Promise<void> {
   const client = getMocoClient();
   if (!client) return;
 
@@ -166,25 +208,26 @@ async function fetchMocoEntries(from: string, to: string): Promise<void> {
   timeEntriesState.errors.moco = null;
 
   try {
-    const activities = await client.getActivities(from, to);
+    const activities = await client.getActivities(date, date);
     const mappedEntries = anonymizeEntriesIfDemoMode(activities.map(mapMocoActivity));
+
+    // Valid for this day no matter which request is current
+    updateMonthCacheForDay(date, mappedEntries);
+
+    if (!isCurrent()) return;
     timeEntriesState.mocoActivities = mappedEntries;
     logger.store('timeEntries', `Loaded ${activities.length} Moco activities`);
-
-    // Update month cache with fresh data for this day
-    if (from === to) {
-      updateMonthCacheForDay(from, mappedEntries);
-    }
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to fetch Moco activities';
-    timeEntriesState.errors.moco = message;
     logger.error('Failed to fetch Moco activities', error);
+    if (!isCurrent()) return;
+    timeEntriesState.errors.moco =
+      error instanceof Error ? error.message : 'Failed to fetch Moco activities';
   } finally {
-    timeEntriesState.loading.moco = false;
+    if (isCurrent()) timeEntriesState.loading.moco = false;
   }
 }
 
-async function fetchAllJiraEntries(from: string, to: string): Promise<void> {
+async function fetchAllJiraEntries(date: string, isCurrent: IsCurrent): Promise<void> {
   const connectionIds = getConnectedJiraIds();
   if (connectionIds.length === 0) return;
 
@@ -196,10 +239,11 @@ async function fetchAllJiraEntries(from: string, to: string): Promise<void> {
       connectionIds.map(async (connId) => {
         const client = getJiraClient(connId);
         if (!client) return [];
-        const worklogs = await client.getWorklogsForRange(from, to);
+        const worklogs = await client.getWorklogsForRange(date, date);
         return worklogs.map((w) => mapJiraWorklog(w, client, connId));
       })
     );
+    if (!isCurrent()) return;
 
     const allWorklogs: UnifiedTimeEntry[] = [];
     const errors: string[] = [];
@@ -224,15 +268,16 @@ async function fetchAllJiraEntries(from: string, to: string): Promise<void> {
       `Loaded ${allWorklogs.length} Jira worklogs from ${connectionIds.length} connections`
     );
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to fetch Jira worklogs';
-    timeEntriesState.errors.jira = message;
     logger.error('Failed to fetch Jira worklogs', error);
+    if (!isCurrent()) return;
+    timeEntriesState.errors.jira =
+      error instanceof Error ? error.message : 'Failed to fetch Jira worklogs';
   } finally {
-    timeEntriesState.loading.jira = false;
+    if (isCurrent()) timeEntriesState.loading.jira = false;
   }
 }
 
-async function fetchOutlookEntries(from: string, to: string): Promise<void> {
+async function fetchOutlookEntries(date: string, isCurrent: IsCurrent): Promise<void> {
   const client = getOutlookClient();
   if (!client) return;
 
@@ -240,15 +285,17 @@ async function fetchOutlookEntries(from: string, to: string): Promise<void> {
   timeEntriesState.errors.outlook = null;
 
   try {
-    const events = await client.getCalendarEvents(from, to);
+    const events = await client.getCalendarEvents(date, date);
+    if (!isCurrent()) return;
     timeEntriesState.outlookEvents = anonymizeEntriesIfDemoMode(events.map(mapOutlookEvent));
     logger.store('timeEntries', `Loaded ${events.length} Outlook events`);
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to fetch Outlook events';
-    timeEntriesState.errors.outlook = message;
     logger.error('Failed to fetch Outlook events', error);
+    if (!isCurrent()) return;
+    timeEntriesState.errors.outlook =
+      error instanceof Error ? error.message : 'Failed to fetch Outlook events';
   } finally {
-    timeEntriesState.loading.outlook = false;
+    if (isCurrent()) timeEntriesState.loading.outlook = false;
   }
 }
 

@@ -10,7 +10,8 @@ import type {
   SyncRecord,
   Rule
 } from '../types';
-import { timeEntriesState, refreshDayEntries } from './timeEntries.svelte';
+import { timeEntriesState, refreshDays } from './timeEntries.svelte';
+import { dateNavState } from './dateNavigation.svelte';
 import { isDismissed } from './dismissedEvents.svelte';
 import { refreshMonthCacheForDate } from './timeEntriesCache.svelte';
 import {
@@ -261,9 +262,9 @@ export async function executeSyncCandidates(
   // Refresh entries for all affected dates
   if (created.length > 0) {
     const affectedDates = [...new Set(created.map((r) => r.mocoDate))];
-    await Promise.allSettled(
-      affectedDates.flatMap((date) => [refreshDayEntries(date), refreshMonthCacheForDate(date)])
-    );
+    // Make sure the months exist in the cache first, then refresh the days themselves.
+    await Promise.allSettled(affectedDates.map((date) => refreshMonthCacheForDate(date)));
+    await refreshDays(affectedDates, dateNavState.selectedDate);
   }
 
   return { created, failed };
