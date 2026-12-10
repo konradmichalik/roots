@@ -23,6 +23,11 @@ export interface ExportPayload {
   views: ExportView[];
 }
 
+export interface ExportAppointment {
+  start: Date;
+  end: Date;
+}
+
 export interface ExportSerializerInput {
   now: Date;
   ttlSeconds: number;
@@ -31,4 +36,6 @@ export interface ExportSerializerInput {
   week?: { actual: number; required: number };
   gaps?: { count: number; hours: number };
   vacationRemainingDays?: number;
+  /** Today's timed appointments, sorted by start. Undefined means "not reporting appointments". */
+  appointments?: ExportAppointment[];
 }

@@ -139,3 +139,119 @@ describe('buildExportPayload', () => {
     expect(payload!.views.map((v) => v.id)).toEqual(['absence']);
   });
 });
+
+describe('buildExportPayload appointments', () => {
+  const at = (hours: number, minutes: number) => new Date(2026, 8, 2, hours, minutes, 0);
+  const appt = (start: Date, minutes = 30) => ({
+    start,
+    end: new Date(start.getTime() + minutes * 60_000)
+  });
+
+  it('omits the appointment views when no appointment data is available', () => {
+    const payload = buildExportPayload(
+      baseInput({ mocoConnected: true, today: { actual: 1, required: 8 } })
+    );
+
+    expect(payload?.views.map((v) => v.id)).toEqual(['today']);
+  });
+
+  it('emits a payload when only appointments are available', () => {
+    const payload = buildExportPayload(baseInput({ appointments: [appt(at(14, 30))] }));
+
+    expect(payload?.views.map((v) => v.id)).toEqual(['next', 'after']);
+  });
+
+  it('shows the start time and countdown of the next appointment', () => {
+    const payload = buildExportPayload(baseInput({ appointments: [appt(at(14, 30))] }));
+
+    expect(payload?.views[0]).toEqual({
+      id: 'next',
+      label: 'Termin',
+      value: '14:30',
+      detail: 'in 18m',
+      state: 'ok'
+    });
+  });
+
+  it('formats countdowns of an hour or more', () => {
+    const payload = buildExportPayload(baseInput({ appointments: [appt(at(15, 27))] }));
+
+    expect(payload?.views[0].detail).toBe('in 1h 15m');
+  });
+
+  it('stays ok at exactly 10 minutes plus one second and warns from 10 minutes', () => {
+    const justOver = buildExportPayload(
+      baseInput({ appointments: [appt(new Date(NOW.getTime() + 10 * 60_000 + 1000))] })
+    );
+    const atTen = buildExportPayload(
+      baseInput({ appointments: [appt(new Date(NOW.getTime() + 10 * 60_000))] })
+    );
+
+    expect(justOver?.views[0].state).toBe('ok');
+    expect(atTen?.views[0].state).toBe('warn');
+  });
+
+  it('turns critical once the appointment has started and is still running', () => {
+    const payload = buildExportPayload(baseInput({ appointments: [appt(at(14, 0), 60)] }));
+
+    expect(payload?.views[0]).toMatchObject({ value: '14:00', detail: 'läuft', state: 'critical' });
+  });
+
+  it('skips appointments that have already ended', () => {
+    const payload = buildExportPayload(
+      baseInput({ appointments: [appt(at(13, 0), 30), appt(at(15, 0))] })
+    );
+
+    expect(payload?.views[0].value).toBe('15:00');
+  });
+
+  it('reports the following appointment as ok', () => {
+    const payload = buildExportPayload(
+      baseInput({ appointments: [appt(at(14, 20)), appt(at(16, 0))] })
+    );
+
+    expect(payload?.views[1]).toEqual({
+      id: 'after',
+      label: 'Danach',
+      value: '16:00',
+      detail: 'in 1h 48m',
+      state: 'ok'
+    });
+  });
+
+  it('emits both views with an explicit empty value when no appointment is left today', () => {
+    const payload = buildExportPayload(baseInput({ appointments: [] }));
+
+    expect(payload?.views).toEqual([
+      { id: 'next', label: 'Termin', value: 'Keine', detail: 'heute', state: 'ok' },
+      { id: 'after', label: 'Danach', value: 'Keine', detail: 'heute', state: 'ok' }
+    ]);
+  });
+
+  it('reports an already started following appointment as running instead of a negative countdown', () => {
+    const payload = buildExportPayload(
+      baseInput({ appointments: [appt(at(14, 0), 60), appt(at(14, 5), 60)] })
+    );
+
+    expect(payload?.views[1]).toMatchObject({ id: 'after', value: '14:05', detail: 'läuft' });
+  });
+
+  it('reports no following appointment when only one is left', () => {
+    const payload = buildExportPayload(baseInput({ appointments: [appt(at(14, 30))] }));
+
+    expect(payload?.views[1]).toMatchObject({ id: 'after', value: 'Keine' });
+  });
+
+  it('appends the appointment views after the existing views', () => {
+    const payload = buildExportPayload(
+      baseInput({
+        mocoConnected: true,
+        today: { actual: 1, required: 8 },
+        vacationRemainingDays: 5,
+        appointments: [appt(at(14, 30))]
+      })
+    );
+
+    expect(payload?.views.map((v) => v.id)).toEqual(['today', 'absence', 'next', 'after']);
+  });
+});

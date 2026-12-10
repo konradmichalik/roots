@@ -2,6 +2,7 @@ import { connectionsState } from '../connections.svelte';
 import { getCachedDayOverview, getOpenHoursDays } from '../timeEntriesCache.svelte';
 import { getVacationSummary } from '../absences.svelte';
 import { autoRefreshState } from '../autoRefresh.svelte';
+import { todayAppointmentsState } from '../todayAppointments.svelte';
 import type { AutoRefreshInterval } from '../autoRefresh.svelte';
 import { getWeekDates, getMonthStart, today } from '../../utils/date-helpers';
 import type { ExportSerializerInput } from './types';
@@ -13,9 +14,13 @@ const TTL_SECONDS_BY_INTERVAL: Record<AutoRefreshInterval, number> = {
   '1hour': 60 * 60
 };
 
+export function getExportTtlSeconds(): number {
+  return TTL_SECONDS_BY_INTERVAL[autoRefreshState.interval];
+}
+
 export function collectExportInput(now: Date = new Date()): ExportSerializerInput {
   const mocoConnected = connectionsState.moco.isConnected;
-  const ttlSeconds = TTL_SECONDS_BY_INTERVAL[autoRefreshState.interval];
+  const ttlSeconds = getExportTtlSeconds();
 
   const input: ExportSerializerInput = { now, ttlSeconds, mocoConnected };
 
@@ -45,6 +50,10 @@ export function collectExportInput(now: Date = new Date()): ExportSerializerInpu
     if (vacation) {
       input.vacationRemainingDays = vacation.remaining;
     }
+  }
+
+  if (connectionsState.outlook.isConnected && todayAppointmentsState.appointments) {
+    input.appointments = todayAppointmentsState.appointments;
   }
 
   return input;
