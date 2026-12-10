@@ -90,7 +90,7 @@ All stores use `storage.ts` for persistence:
 
 | Platform | Backend | Location |
 |----------|---------|----------|
-| Tauri | `@tauri-apps/plugin-store` | `settings.json` in app data dir |
+| Tauri | `@tauri-apps/plugin-store` | `settings.json` (settings, credentials) and `cache.json` (cached data) in app data dir |
 | Browser | `localStorage` | Browser storage |
 
 `isTauri()` determines the runtime at startup. Keys are prefixed with `roots:` (e.g. `roots:moco_config`). Auto-migration from localStorage to Tauri store happens on first access.

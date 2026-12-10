@@ -78,7 +78,7 @@ export function updateFoo(partial: Partial<FooState>): void {
 
 API client pattern: extend `ApiClient`, implement `getAuthHeaders()`, `serviceName` and `testConnection()`, then add domain methods.
 
-Storage: `storage.ts` uses Tauri `plugin-store` (persisted to `settings.json`) with a `localStorage` fallback decided by `isTauri()`. All keys live in `STORAGE_KEYS` and are prefixed with `roots:`.
+Storage: `storage.ts` uses Tauri `plugin-store` with a `localStorage` fallback decided by `isTauri()`. Settings and credentials are persisted to `settings.json`, the keys in `CACHE_STORAGE_KEYS` to `cache.json`. All keys live in `STORAGE_KEYS` and are prefixed with `roots:`.
 
 Jira supports several simultaneous connections (Cloud and Server). `connectionsState.jiraConnections` is a registry keyed by connection ID, `JiraMetadata.connectionId` traces each worklog to its instance, and fetching uses `Promise.allSettled()` so one failing connection does not block the others. Cloud uses `/rest/api/3/search/jql` with token pagination, Server uses `/rest/api/2/search` with offset pagination.
 

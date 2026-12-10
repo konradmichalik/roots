@@ -41,11 +41,11 @@ pub fn run() {
 
     // Deliberately between build() and run(): Builder::run is just build()?.run(), and Tauri
     // creates the configured windows inside its own setup phase, which run() drives. Hardening
-    // here therefore precedes the first webview, so no frontend save can create settings.json
+    // here therefore precedes the first webview, so no frontend save can create a store file
     // ahead of it. See settings_file for why doing it once is enough.
     if let Ok(dir) = app.path().app_data_dir() {
-        if let Err(e) = settings_file::restrict_settings_file(&dir) {
-            eprintln!("Failed to restrict settings.json permissions: {e}");
+        if let Err(e) = settings_file::restrict_store_files(&dir) {
+            eprintln!("Failed to restrict store file permissions: {e}");
         }
     }
 
