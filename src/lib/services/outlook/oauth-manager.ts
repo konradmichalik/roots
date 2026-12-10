@@ -13,25 +13,78 @@ const PKCE_KEY_CONFIG = 'roots:oauth:config';
 const TOKEN_EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const DEEP_LINK_REDIRECT_URI = 'roots://oauth/callback';
 
+/** OAuth error codes that mean the stored grant is gone and the user has to sign in again. */
+const REAUTH_ERROR_CODES = new Set([
+  'invalid_grant',
+  'interaction_required',
+  'consent_required',
+  'login_required',
+  'invalid_client',
+  'unauthorized_client'
+]);
+
+/** A failed token request. `oauthError` is only set when the endpoint answered with an OAuth error. */
+export class TokenRequestError extends Error {
+  constructor(
+    message: string,
+    public readonly oauthError?: string
+  ) {
+    super(message);
+    this.name = 'TokenRequestError';
+  }
+
+  get requiresReauth(): boolean {
+    return this.oauthError !== undefined && REAUTH_ERROR_CODES.has(this.oauthError);
+  }
+}
+
+/**
+ * Turn the body of a failed token request into an error. Anything that is not an OAuth error
+ * response (network failure, timeout, gateway page) carries no `oauthError` and is transient.
+ */
+export function parseTokenErrorBody(body: string): TokenRequestError {
+  try {
+    const data: unknown = JSON.parse(body);
+    if (typeof data === 'object' && data !== null) {
+      const { error, error_description } = data as Record<string, unknown>;
+      if (typeof error === 'string') {
+        const message = typeof error_description === 'string' ? error_description : error;
+        return new TokenRequestError(message, error);
+      }
+    }
+  } catch {
+    // not JSON
+  }
+  return new TokenRequestError(body || 'Token request failed');
+}
+
 /** POST form data to a token endpoint. In Tauri uses a Rust command (no Origin header). */
 async function postTokenRequest(url: string, body: string): Promise<OAuthTokenResponse> {
   if (isTauri()) {
     const { invoke } = await import('@tauri-apps/api/core');
-    const text = await invoke<string>('http_post_form', { url, body });
+    let text: string;
+    try {
+      text = await invoke<string>('http_post_form', { url, body });
+    } catch (error) {
+      // The command rejects with the response body (status >= 400) or the transport error text.
+      throw parseTokenErrorBody(typeof error === 'string' ? error : String(error));
+    }
     return JSON.parse(text);
   }
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body
+    });
+  } catch (error) {
+    throw new TokenRequestError(error instanceof Error ? error.message : 'Network error');
+  }
 
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    const message =
-      (errorData as Record<string, string>).error_description || 'Token request failed';
-    throw new Error(message);
+    throw parseTokenErrorBody(await response.text().catch(() => ''));
   }
 
   return response.json();
@@ -150,14 +203,11 @@ export async function exchangeCodeForTokens(
 export class TokenRefreshError extends Error {
   constructor(
     message: string,
-    public readonly statusCode?: number
+    /** True when the grant was rejected and only a new sign-in helps. */
+    public readonly isPermanent: boolean
   ) {
     super(message);
     this.name = 'TokenRefreshError';
-  }
-
-  get isPermanent(): boolean {
-    return this.statusCode !== undefined && this.statusCode >= 400 && this.statusCode < 500;
   }
 }
 
@@ -179,8 +229,12 @@ export async function refreshAccessToken(
       let data: OAuthTokenResponse;
       try {
         data = await postTokenRequest(getTokenEndpoint(config.tenantId), body.toString());
-      } catch {
-        throw new TokenRefreshError('Token refresh failed. Please sign in again.', 400);
+      } catch (error) {
+        if (error instanceof TokenRequestError && error.requiresReauth) {
+          throw new TokenRefreshError('Outlook sign-in expired. Please sign in again.', true);
+        }
+        const reason = error instanceof Error ? error.message : 'unknown error';
+        throw new TokenRefreshError(`Token refresh failed: ${reason}`, false);
       }
 
       return {
@@ -217,7 +271,10 @@ export async function ensureFreshTokens(
   }
 
   if (!tokens.refreshToken) {
-    throw new Error('Access token expired and no refresh token available. Please sign in again.');
+    throw new TokenRefreshError(
+      'Access token expired and no refresh token available. Please sign in again.',
+      true
+    );
   }
 
   return refreshAccessToken(config, tokens.refreshToken);

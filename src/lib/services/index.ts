@@ -55,9 +55,10 @@ export function createJiraWorklogClient(config: JiraConnectionConfig): JiraWorkl
 export function createOutlookClient(
   config: OutlookConnectionConfig,
   tokens: OAuthTokens,
-  onTokensRefreshed?: (tokens: OAuthTokens) => void
+  onTokensRefreshed?: (tokens: OAuthTokens) => void,
+  onAuthFailed?: () => void
 ): OutlookClient {
-  return new OutlookClient(config, tokens, onTokensRefreshed);
+  return new OutlookClient(config, tokens, onTokensRefreshed, onAuthFailed);
 }
 
 export function createPersonioClient(
