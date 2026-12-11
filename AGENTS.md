@@ -78,7 +78,7 @@ export function updateFoo(partial: Partial<FooState>): void {
 
 API client pattern: extend `ApiClient`, implement `getAuthHeaders()`, `serviceName` and `testConnection()`, then add domain methods.
 
-Storage: `storage.ts` uses Tauri `plugin-store` with a `localStorage` fallback decided by `isTauri()`. Settings and credentials are persisted to `settings.json`, the keys in `CACHE_STORAGE_KEYS` to `cache.json`. All keys live in `STORAGE_KEYS` and are prefixed with `roots:`.
+Storage: `storage.ts` uses Tauri `plugin-store` with a `localStorage` fallback decided by `isTauri()`. Settings are persisted to `settings.json`, the keys in `CACHE_STORAGE_KEYS` to `cache.json`. On macOS the credentials of the keys in `credentials.ts` (`SECRET_SPECS`) go to the Keychain through the `secret_*` commands in `src-tauri/src/secrets.rs`, one item per key or Jira connection, and only the remaining fields stay in `settings.json`. Values an older version left in `settings.json` are moved on first read. Where no Keychain is available (other platforms, access denied) the whole value stays in `settings.json`. A new credential field belongs in `SECRET_SPECS`. All keys live in `STORAGE_KEYS` and are prefixed with `roots:`.
 
 Jira supports several simultaneous connections (Cloud and Server). `connectionsState.jiraConnections` is a registry keyed by connection ID, `JiraMetadata.connectionId` traces each worklog to its instance, and fetching uses `Promise.allSettled()` so one failing connection does not block the others. Cloud uses `/rest/api/3/search/jql` with token pagination, Server uses `/rest/api/2/search` with offset pagination.
 

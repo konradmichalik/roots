@@ -30,7 +30,8 @@ Each service has its own form. After entering credentials roots tests the connec
 
 All credentials are stored locally on your device:
 
-- **Desktop app**: Persisted in Tauri's secure store (`settings.json`)
+- **Desktop app on macOS**: Stored in the macOS Keychain. Other settings stay in `settings.json`. macOS may ask once whether roots may use its Keychain items, for example after an update that changes the app signature
+- **Without Keychain access** (for example when you deny it): credentials stay in `settings.json`
 - **Browser mode**: Stored in `localStorage`
 
 ::: info

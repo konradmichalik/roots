@@ -12,7 +12,7 @@ roots is built with [Tauri 2](https://tauri.app/) and runs as a native macOS app
 - **No CORS proxy** — connects directly to service APIs
 - **Native performance** — lightweight Rust backend
 - **OAuth deep linking** — `roots://` protocol for seamless Microsoft sign-in
-- **Persistent storage** — credentials stored in Tauri's secure store
+- **Persistent storage** — credentials stored in the macOS Keychain
 - **Small footprint** — typically under 15 MB
 
 ## Installation

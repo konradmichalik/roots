@@ -1,4 +1,5 @@
 mod export;
+mod secrets;
 mod settings_file;
 
 use tauri::Manager;
@@ -34,7 +35,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             http_post_form,
             export::write_export_file,
-            export::delete_export_file
+            export::delete_export_file,
+            secrets::secret_get,
+            secrets::secret_set,
+            secrets::secret_delete
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

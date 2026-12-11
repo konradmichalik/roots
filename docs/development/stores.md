@@ -90,7 +90,14 @@ All stores use `storage.ts` for persistence:
 
 | Platform | Backend | Location |
 |----------|---------|----------|
-| Tauri | `@tauri-apps/plugin-store` | `settings.json` (settings, credentials) and `cache.json` (cached data) in app data dir |
+| Tauri | `@tauri-apps/plugin-store` | `settings.json` (settings) and `cache.json` (cached data) in app data dir |
+| Tauri on macOS | Keychain via `keyring` | Credentials, one item per key or Jira connection under the service `com.roots.time-overview` |
 | Browser | `localStorage` | Browser storage |
 
 `isTauri()` determines the runtime at startup. Keys are prefixed with `roots:` (e.g. `roots:moco_config`). Auto-migration from localStorage to Tauri store happens on first access.
+
+### Credentials
+
+`credentials.ts` lists which fields of a stored value are credentials (`SECRET_SPECS`). On write, `secret-storage.ts` splits them off and stores them in the macOS Keychain through the `secret_get`, `secret_set` and `secret_delete` commands in `src-tauri/src/secrets.rs`. Everything else stays in `settings.json`. On read the two parts are merged again, so stores and forms never see the split. A Jira connection gets its own Keychain item (`jira-configs:<id>`).
+
+A value that an older version stored in plaintext is moved on first read: written to the Keychain, read back, and only then removed from `settings.json`. If the Keychain cannot be reached (other platforms, access denied) the whole value stays in `settings.json`, so no credential is lost. Browser mode keeps using `localStorage`.

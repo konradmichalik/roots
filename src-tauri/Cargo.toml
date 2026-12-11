@@ -22,6 +22,11 @@ reqwest = { version = "0.12", features = ["rustls-tls"], default-features = fals
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# Only macOS gets a real keychain. On other platforms keyring would silently use an in-memory
+# mock, so it is not linked there at all.
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
 [profile.release]
 panic = "abort"
 codegen-units = 1
