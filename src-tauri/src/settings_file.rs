@@ -10,8 +10,8 @@ use std::path::Path;
 #[cfg(all(test, unix))]
 const SETTINGS_FILE_NAME: &str = "settings.json";
 
-// Every file the frontend opens through tauri-plugin-store: settings.json holds the service
-// credentials, cache.json the cached time entries and presences.
+// Every file the frontend opens through tauri-plugin-store: settings.json holds the settings (and
+// the credentials where no Keychain is available), cache.json the cached time entries.
 #[cfg(unix)]
 const STORE_FILE_NAMES: [&str; 2] = ["settings.json", "cache.json"];
 
