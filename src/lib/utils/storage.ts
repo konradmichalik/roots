@@ -1,4 +1,12 @@
 import { logger } from './logger';
+import { getSecretSpec } from './credentials';
+import { keychainBackend } from './keychain';
+import {
+  readSecretBacked,
+  removeSecretBacked,
+  writeSecretBacked,
+  type SecretContext
+} from './secret-storage';
 
 const STORAGE_PREFIX = 'roots:';
 
@@ -8,7 +16,7 @@ export function isTauri(): boolean {
 
 type TauriStore = import('@tauri-apps/plugin-store').Store;
 
-// Settings and credentials live in settings.json. Bulky, frequently rewritten cache data goes
+// Settings live in settings.json, credentials in the macOS Keychain (see isSecretKey). Bulky, frequently rewritten cache data goes
 // to its own file, because every save rewrites the whole file it belongs to.
 const SETTINGS_STORE_FILE = 'settings.json';
 const CACHE_STORE_FILE = 'cache.json';
@@ -72,6 +80,15 @@ function getTauriStoreForKey(key: StorageKey): Promise<TauriStore> {
   return getTauriStore(isCacheKey(key) ? CACHE_STORE_FILE : SETTINGS_STORE_FILE);
 }
 
+// Credentials live in the macOS Keychain, the rest of the value stays in settings.json.
+function isSecretKey(key: StorageKey): boolean {
+  return getSecretSpec(key) !== undefined;
+}
+
+function secretContext(key: StorageKey, store: TauriStore): SecretContext {
+  return { key, fullKey: `${STORAGE_PREFIX}${key}`, store, backend: keychainBackend };
+}
+
 /** Move a cache value that an older version stored in settings.json over to cache.json. */
 async function migrateCacheValueFromSettings<T>(
   fullKey: string,
@@ -129,6 +146,15 @@ export async function getStorageItemAsync<T>(key: StorageKey): Promise<T | null>
   try {
     if (isTauri()) {
       const store = await getTauriStoreForKey(key);
+
+      if (isSecretKey(key)) {
+        const secretValue = await readSecretBacked<T>(secretContext(key, store), () =>
+          getStorageItem<T>(key)
+        );
+        if (secretValue !== null) removeStorageItem(key);
+        return secretValue;
+      }
+
       const value = await store.get<T>(fullKey);
       if (value !== undefined && value !== null) {
         logger.debug(`Storage (Tauri): loaded "${key}"`);
@@ -167,6 +193,11 @@ export async function setStorageItemAsync<T>(key: StorageKey, value: T): Promise
   try {
     if (isTauri()) {
       const store = await getTauriStoreForKey(key);
+      if (isSecretKey(key)) {
+        await writeSecretBacked(secretContext(key, store), value);
+        return true;
+      }
+
       await store.set(fullKey, value);
       await store.save();
       logger.debug(`Storage (Tauri): saved "${key}"`);
@@ -186,6 +217,11 @@ export async function removeStorageItemAsync(key: StorageKey): Promise<boolean> 
   try {
     if (isTauri()) {
       const store = await getTauriStoreForKey(key);
+      if (isSecretKey(key)) {
+        await removeSecretBacked(secretContext(key, store));
+        return true;
+      }
+
       await store.delete(fullKey);
       await store.save();
       logger.debug(`Storage (Tauri): removed "${key}"`);
